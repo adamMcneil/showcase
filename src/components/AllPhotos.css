@@ -1,0 +1,55 @@
+/* Masonry layout: photos keep their natural shape, nothing is cropped */
+.all-photos {
+  column-width: 220px;
+  column-gap: 10px;
+}
+
+.all-photo {
+  display: block;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 0;
+  border: none;
+  background: #e0e0e0;
+  border-radius: 4px;
+  overflow: hidden;
+  cursor: pointer;
+  position: relative;
+  break-inside: avoid;
+}
+
+.all-photo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 80px;
+  transition: opacity 0.2s ease;
+}
+
+.all-photo:hover img { opacity: 0.9; }
+
+.all-photo-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 14px 8px 6px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: #fff;
+  text-align: left;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.55));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+@media (max-width: 600px) {
+  .all-photos {
+    column-count: 2;
+    column-width: auto;
+    column-gap: 8px;
+  }
+  .all-photo { margin-bottom: 8px; }
+}
