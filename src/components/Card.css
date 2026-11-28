@@ -62,3 +62,10 @@
   padding: 0 2px;
   margin-top: -2px;
 }
+
+/* On phones the grid is a single column, so show each cover photo whole
+   instead of cropping it to 4:3. */
+@media (max-width: 600px) {
+  .thumb { aspect-ratio: auto; min-height: 120px; }
+  .thumb img { height: auto; display: block; object-fit: contain; }
+}

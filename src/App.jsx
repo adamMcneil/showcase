@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import Gallery from './components/Gallery'
+import AllPhotos from './components/AllPhotos'
 import Modal from './components/Modal'
 import { loadManifest } from './lib/manifest'
 import './App.css'
@@ -9,6 +10,14 @@ export default function App() {
   const [error, setError] = useState(null)
   const [modal, setModal] = useState(null) // { entry, idx }
   const [query, setQuery] = useState('')
+  const [view, setView] = useState(() => window.location.hash === '#photos' ? 'photos' : 'projects')
+
+  const changeView = useCallback((next) => {
+    setView(next)
+    const url = window.location.pathname + window.location.search + (next === 'photos' ? '#photos' : '')
+    window.history.replaceState(window.history.state, '', url)
+    window.scrollTo(0, 0)
+  }, [])
 
   useEffect(() => {
     loadManifest()
@@ -23,8 +32,8 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  const openModal = useCallback((entry) => {
-    setModal({ entry, idx: 0 })
+  const openModal = useCallback((entry, idx = 0) => {
+    setModal({ entry, idx })
     window.history.pushState({ modal: true }, '')
   }, [])
 
@@ -67,6 +76,24 @@ export default function App() {
           value={query}
           onChange={e => setQuery(e.target.value)}
         />
+        <div className="view-toggle" role="tablist" aria-label="View">
+          <button
+            role="tab"
+            aria-selected={view === 'projects'}
+            className={view === 'projects' ? 'active' : ''}
+            onClick={() => changeView('projects')}
+          >
+            Projects
+          </button>
+          <button
+            role="tab"
+            aria-selected={view === 'photos'}
+            className={view === 'photos' ? 'active' : ''}
+            onClick={() => changeView('photos')}
+          >
+            All photos
+          </button>
+        </div>
       </div>
       {entries === null ? (
         <div className="grid" aria-hidden="true">
@@ -76,6 +103,8 @@ export default function App() {
         </div>
       ) : filtered.length === 0 ? (
         <p className="no-results">No projects match “{query.trim()}”</p>
+      ) : view === 'photos' ? (
+        <AllPhotos entries={filtered} onOpen={openModal} />
       ) : (
         <Gallery entries={filtered} onOpen={openModal} />
       )}

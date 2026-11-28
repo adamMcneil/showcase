@@ -65,6 +65,31 @@ h1 {
   border-color: #999;
 }
 
+.view-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: #e6e6e6;
+}
+
+.view-toggle button {
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 0.8rem;
+  color: #666;
+  padding: 5px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.view-toggle button.active {
+  background: #fff;
+  color: #111;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
 .no-results {
   color: var(--muted);
   font-size: 0.85rem;
@@ -90,4 +115,6 @@ h1 {
   .brand { gap: 10px; }
   .brand-logo { width: 32px; height: 32px; }
   .search { width: 100%; }
+  .view-toggle { width: 100%; }
+  .view-toggle button { flex: 1; padding: 8px 12px; }
 }
