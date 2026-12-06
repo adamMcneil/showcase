@@ -55,8 +55,8 @@ async function fromCloudinary(nameOverrides) {
     nextCursor = res.next_cursor
   } while (nextCursor)
 
-  // Photo date: the one already in this file, else the Google Photos date saved
-  // by the uploader, else the camera (EXIF) date, else the upload date. EXIF
+  // Photo date: the one already in this file, else the date saved by the
+  // admin page's uploader, else the camera (EXIF) date, else the upload date. EXIF
   // costs one Admin API call per photo and the free plan allows 500 an hour, so
   // dates already worked out are reused.
   const known = fs.existsSync(outFile) ? knownDates(JSON.parse(fs.readFileSync(outFile, 'utf8'))) : {}

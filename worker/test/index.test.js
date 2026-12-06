@@ -15,15 +15,25 @@ const env = {
 
 const ownerTokenInfo = { aud: env.GOOGLE_CLIENT_ID, email: 'owner@example.com', email_verified: 'true' }
 
-const item = {
-  id: 'AF1Qip-abc',
-  type: 'PHOTO',
-  createTime: '2026-11-17T01:36:38.140Z',
-  mediaFile: {
-    baseUrl: 'https://lh3.googleusercontent.com/ppa/xyz',
-    mimeType: 'image/jpeg',
-    filename: 'PXL_20261117_013638140.jpg',
-  },
+const photo = new File([new Uint8Array([1, 2, 3])], 'PXL_20261117_013638140.jpg', { type: 'image/jpeg' })
+
+// The admin page's upload form; a field set to undefined is left out.
+function photoForm(fields = {}) {
+  const values = { file: photo, assetFolder: 'images/box', ...fields }
+  const form = new FormData()
+  for (const [k, v] of Object.entries(values)) if (v !== undefined) form.append(k, v)
+  return form
+}
+
+function upload(form, token = 'google-token') {
+  return new Request('https://uploader.example.workers.dev/upload', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://adammcneil.github.io',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: form,
+  })
 }
 
 let calls
@@ -88,7 +98,7 @@ test('file stem drops extension and unsafe characters', () => {
 
 test('preflight allows the site origin', async () => {
   const res = await worker.fetch(
-    new Request('https://uploader.example.workers.dev/copy', {
+    new Request('https://uploader.example.workers.dev/upload', {
       method: 'OPTIONS',
       headers: { Origin: 'https://adammcneil.github.io' },
     }),
@@ -100,75 +110,83 @@ test('preflight allows the site origin', async () => {
 
 test('preflight does not allow other origins', async () => {
   const res = await worker.fetch(
-    new Request('https://uploader.example.workers.dev/copy', { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } }),
+    new Request('https://uploader.example.workers.dev/upload', { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } }),
     env
   )
   assert.equal(res.headers.get('Access-Control-Allow-Origin'), null)
 })
 
 test('refuses requests when not configured', async () => {
-  const res = await worker.fetch(post('/copy', {}), { ...env, OWNER_EMAIL: undefined })
+  const res = await worker.fetch(post('/upload', {}), { ...env, OWNER_EMAIL: undefined })
   assert.equal(res.status, 503)
   assert.equal(calls.length, 0)
 })
 
 test('refuses requests without a Google token', async () => {
-  const res = await worker.fetch(post('/copy', {}, null), env)
+  const res = await worker.fetch(upload(photoForm(), null), env)
   assert.equal(res.status, 401)
   assert.equal(calls.length, 0)
 })
 
 test('refuses an expired Google token', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse({ error: 'invalid_token' }, 400))
-  const res = await worker.fetch(post('/copy', {}), env)
+  const res = await worker.fetch(upload(photoForm()), env)
   assert.equal(res.status, 401)
 })
 
 test('refuses a Google account that is not the owner', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse({ ...ownerTokenInfo, email: 'someone@else.com' }))
-  const res = await worker.fetch(post('/copy', { assetFolder: 'images/box', item }), env)
+  const res = await worker.fetch(upload(photoForm()), env)
   assert.equal(res.status, 403)
   assert.equal(calls.length, 1)
 })
 
 test('refuses a token issued to another app', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse({ ...ownerTokenInfo, aud: 'other-app' }))
-  const res = await worker.fetch(post('/copy', { assetFolder: 'images/box', item }), env)
+  const res = await worker.fetch(upload(photoForm()), env)
   assert.equal(res.status, 403)
-})
-
-test('refuses download links that are not Google Photos', async () => {
-  route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
-  const bad = { ...item, mediaFile: { ...item.mediaFile, baseUrl: 'https://example.com/x' } }
-  const res = await worker.fetch(post('/copy', { assetFolder: 'images/box', item: bad }), env)
-  assert.equal(res.status, 400)
-  assert.equal(calls.length, 1)
 })
 
 test('refuses bad project folders', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
   for (const assetFolder of ['box', 'images/Box', 'images/box/extra', '../box', 'images/box-']) {
-    const res = await worker.fetch(post('/copy', { assetFolder, item }), env)
+    const res = await worker.fetch(upload(photoForm({ assetFolder })), env)
     assert.equal(res.status, 400, assetFolder)
   }
+  assert.equal(calls.filter(c => c.url.startsWith('https://api.cloudinary.com')).length, 0)
+})
+
+test('refuses uploads without a photo', async () => {
+  route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
+  const form = photoForm()
+  form.delete('file')
+  const res = await worker.fetch(upload(form), env)
+  assert.equal(res.status, 400)
+  assert.equal((await worker.fetch(post('/upload', {}), env)).status, 400)
 })
 
 test('refuses videos', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
-  const video = { ...item, type: 'VIDEO', mediaFile: { ...item.mediaFile, mimeType: 'video/mp4' } }
-  const res = await worker.fetch(post('/copy', { assetFolder: 'images/box', item: video }), env)
+  const res = await worker.fetch(upload(photoForm({ file: new File([new Uint8Array(3)], 'clip.mp4', { type: 'video/mp4' }) })), env)
   assert.equal(res.status, 400)
 })
 
-test('copies a picked photo into the project folder with a signed upload', async () => {
+test('refuses photos too large for Cloudinary', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
-  route('https://lh3.googleusercontent.com/', () => new Response(new Uint8Array([1, 2, 3])))
+  const big = new File([new Uint8Array(10_000_001)], 'big.jpg', { type: 'image/jpeg' })
+  const res = await worker.fetch(upload(photoForm({ file: big })), env)
+  assert.equal(res.status, 413)
+  assert.equal(calls.filter(c => c.url.startsWith('https://api.cloudinary.com')).length, 0)
+})
+
+test('uploads a photo into the project folder with a signed upload', async () => {
+  route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
   route('https://api.cloudinary.com/', () =>
     jsonResponse({ public_id: 'PXL_20261117_013638140_abcd1234', secure_url: 'https://res.cloudinary.com/demo/image/upload/v1/x.jpg' })
   )
 
   const res = await worker.fetch(
-    post('/copy', { assetFolder: 'images/kitchen-island', productName: "Meg's Island", item }),
+    upload(photoForm({ assetFolder: 'images/kitchen-island', productName: "Meg's Island", taken: '2026-11-17T01:36:38' })),
     env
   )
   assert.equal(res.status, 200)
@@ -178,18 +196,14 @@ test('copies a picked photo into the project folder with a signed upload', async
     existing: false,
   })
 
-  const download = calls.find(c => c.url.startsWith('https://lh3'))
-  assert.equal(download.url, `${item.mediaFile.baseUrl}=d`)
-  assert.equal(download.init.headers.Authorization, 'Bearer google-token')
-
-  const upload = calls.find(c => c.url.startsWith('https://api.cloudinary.com'))
-  assert.equal(upload.url, 'https://api.cloudinary.com/v1_1/demo/image/upload')
-  const form = upload.init.body
+  const sent = calls.find(c => c.url.startsWith('https://api.cloudinary.com'))
+  assert.equal(sent.url, 'https://api.cloudinary.com/v1_1/demo/image/upload')
+  const form = sent.init.body
   assert.equal(form.get('asset_folder'), 'images/kitchen-island')
   assert.equal(form.get('display_name'), 'PXL_20261117_013638140')
   assert.equal(form.get('overwrite'), 'false')
   assert.match(form.get('public_id'), /^PXL_20261117_013638140_[0-9a-f]{8}$/)
-  assert.equal(form.get('context'), "taken=2026-11-17T01:36:38.140Z|product=Meg's Island")
+  assert.equal(form.get('context'), "taken=2026-11-17T01:36:38|product=Meg's Island")
   assert.equal(form.get('api_key'), 'key')
   assert.equal(form.get('file').size, 3)
 
@@ -198,40 +212,40 @@ test('copies a picked photo into the project folder with a signed upload', async
   assert.equal(form.get('signature'), await cloudinarySignature(signed, 'secret'))
 })
 
+test('uploads without a date when none was sent or it is malformed', async () => {
+  route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
+  route('https://api.cloudinary.com/', () => jsonResponse({ public_id: 'x', secure_url: 'u' }))
+
+  for (const taken of [undefined, 'yesterday|product=x']) {
+    const res = await worker.fetch(upload(photoForm({ taken })), env)
+    assert.equal(res.status, 200)
+    const form = calls.filter(c => c.url.startsWith('https://api.cloudinary.com')).at(-1).init.body
+    assert.equal(form.get('context'), null)
+    const signed = {}
+    for (const k of ['asset_folder', 'display_name', 'overwrite', 'public_id', 'timestamp']) signed[k] = form.get(k)
+    assert.equal(form.get('signature'), await cloudinarySignature(signed, 'secret'))
+  }
+})
+
 test('same photo in the same project gets the same public id', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
-  route('https://lh3.googleusercontent.com/', () => new Response(new Uint8Array([1])))
   route('https://api.cloudinary.com/', () => jsonResponse({ public_id: 'x', secure_url: 'u', existing: true }))
 
+  const other = new File([new Uint8Array([9, 9, 9])], 'PXL_20261117_013638140.jpg', { type: 'image/jpeg' })
   const ids = []
-  for (const assetFolder of ['images/box', 'images/box', 'images/other-box']) {
-    await worker.fetch(post('/copy', { assetFolder, item }), env)
+  for (const fields of [{}, {}, { assetFolder: 'images/other-box' }, { file: other }]) {
+    await worker.fetch(upload(photoForm(fields)), env)
     ids.push(calls.filter(c => c.url.startsWith('https://api.cloudinary.com')).at(-1).init.body.get('public_id'))
   }
   assert.equal(ids[0], ids[1])
   assert.notEqual(ids[0], ids[2])
-})
-
-test('downsizes photos too large for Cloudinary', async () => {
-  route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
-  route('https://lh3.googleusercontent.com/', url =>
-    new Response(url.endsWith('=d') ? new Uint8Array(10_000_001) : new Uint8Array(5))
-  )
-  route('https://api.cloudinary.com/', () => jsonResponse({ public_id: 'x', secure_url: 'u' }))
-
-  const res = await worker.fetch(post('/copy', { assetFolder: 'images/box', item }), env)
-  assert.equal(res.status, 200)
-  const downloads = calls.filter(c => c.url.startsWith('https://lh3')).map(c => c.url)
-  assert.deepEqual(downloads, [`${item.mediaFile.baseUrl}=d`, `${item.mediaFile.baseUrl}=w4000-h4000`])
-  const upload = calls.find(c => c.url.startsWith('https://api.cloudinary.com'))
-  assert.equal(upload.init.body.get('file').size, 5)
+  assert.notEqual(ids[0], ids[3])
 })
 
 test('reports Cloudinary errors', async () => {
   route('https://oauth2.googleapis.com/tokeninfo', () => jsonResponse(ownerTokenInfo))
-  route('https://lh3.googleusercontent.com/', () => new Response(new Uint8Array([1])))
   route('https://api.cloudinary.com/', () => jsonResponse({ error: { message: 'Invalid Signature' } }, 401))
-  const res = await worker.fetch(post('/copy', { assetFolder: 'images/box', item }), env)
+  const res = await worker.fetch(upload(photoForm()), env)
   assert.equal(res.status, 502)
   assert.match((await res.json()).error, /Invalid Signature/)
 })

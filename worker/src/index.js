@@ -4,24 +4,24 @@
 // from Cloudinary and kept in KV, so visitors never cost Cloudinary API calls
 // and changes show up as soon as they're made.
 //
-// Everything else is for the admin page (admin.html): it copies photos picked
-// in Google Photos into Cloudinary, hides and deletes photos and projects
-// there, and refreshes the manifest. Google's download links expire after an
-// hour and need the owner's Google token in a header, which browsers can't
-// send there, so the copy happens here. Those requests must carry the owner's
-// Google access token; it is checked with Google and never stored.
+// Everything else is for the admin page (admin.html): it uploads photos from
+// the owner's device into Cloudinary (signed here, so the Cloudinary secret
+// never reaches the browser), hides and deletes photos and projects there, and
+// refreshes the manifest. Those requests must carry the owner's Google access
+// token, used only to sign in; it is checked with Google and never stored.
 
 import folders from '../../folders.json' with { type: 'json' }
 import { HIDDEN_PROJECT_TAG, HIDDEN_TAG, buildManifest, exifToIso, isProjectFolder, knownDates, undated } from './manifest.js'
 
 export { HIDDEN_PROJECT_TAG, HIDDEN_TAG }
 
-const GOOGLE_PHOTO_URL = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com\//
 // New projects get slug folders; older ones can have spaces ("baptism crosses").
 const ASSET_FOLDER = /^[\w -]+\/[a-z0-9]+(?:-[a-z0-9]+)*$/
 const PROJECT_FOLDER = /^[\w -]+\/[\w -]+$/
 const MAX_UPLOAD_BYTES = 10_000_000 // Cloudinary free-plan image limit
-const FALLBACK_SIZE = '=w4000-h4000'
+// When a photo was taken: "2026-04-11T01:53:08", optionally with fractions of
+// a second and a time zone.
+const TAKEN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/
 const BATCH_SIZE = 100 // most public IDs Cloudinary's delete call takes
 const MANIFEST_KEY = 'manifest'
 // Without KV, a manifest built here is reused for this long by this instance.
@@ -50,9 +50,9 @@ export default {
       if (!env.OWNER_EMAIL || !env.GOOGLE_CLIENT_ID) throw new HttpError(503, 'Uploader is not configured yet')
       if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed')
 
-      const googleToken = await requireOwner(request, env)
+      await requireOwner(request, env)
 
-      if (pathname === '/copy') return json(await copyPhoto(await readJson(request), googleToken, env), 200, cors)
+      if (pathname === '/upload') return json(await uploadPhoto(request, env), 200, cors)
       if (pathname === '/list') return json(await listProjects(env), 200, cors)
       if (pathname === '/hide') return json(await setHidden(await readJson(request), env), 200, cors)
       if (pathname === '/delete') return json(await deletePhotos(await readJson(request), env), 200, cors)
@@ -105,43 +105,46 @@ async function requireOwner(request, env) {
   const isOwner = String(info.email_verified) === 'true'
     && (info.email ?? '').toLowerCase() === env.OWNER_EMAIL.toLowerCase()
   if (!sameApp || !isOwner) throw new HttpError(403, 'This Google account is not allowed to change the site')
-  return token
 }
 
-async function copyPhoto(body, googleToken, env) {
-  const { assetFolder, productName, item } = body ?? {}
-  const file = item?.mediaFile
+// Form data: file, assetFolder, and optionally productName (a new project's
+// display name) and taken (when the photo was taken, read by the admin page
+// from its camera data).
+async function uploadPhoto(request, env) {
+  let form
+  try {
+    form = await request.formData()
+  } catch {
+    throw new HttpError(400, 'Send the photo as form data')
+  }
+  const file = form.get('file')
+  const assetFolder = form.get('assetFolder')
+  const productName = form.get('productName')
+  const taken = form.get('taken')
+
   if (typeof assetFolder !== 'string' || !ASSET_FOLDER.test(assetFolder)) throw new HttpError(400, 'Bad project folder')
-  if (!file || !GOOGLE_PHOTO_URL.test(file.baseUrl ?? '')) throw new HttpError(400, 'Bad Google Photos item')
-  if (item.type !== 'PHOTO' && !(file.mimeType ?? '').startsWith('image/')) throw new HttpError(400, 'Only photos can be added')
+  if (!file || typeof file === 'string' || !file.size) throw new HttpError(400, 'No photo was sent')
+  if (!(file.type ?? '').startsWith('image/')) throw new HttpError(400, 'Only photos can be added')
+  if (file.size > MAX_UPLOAD_BYTES) throw new HttpError(413, 'That photo is too large (10 MB at most)')
 
-  const photo = await downloadPhoto(file.baseUrl, googleToken)
-  const stem = fileStem(file.filename)
-  const publicId = `${stem}_${(await sha1Hex(`${assetFolder}/${item.id}`)).slice(0, 8)}`
+  const stem = fileStem(file.name)
+  // Named after the photo's contents, so adding the same photo to the same
+  // project twice keeps one copy.
+  const contents = await sha1Hex(new Uint8Array(await file.arrayBuffer()))
+  const publicId = `${stem}_${(await sha1Hex(`${assetFolder}/${contents}`)).slice(0, 8)}`
 
-  const context = { taken: item.createTime }
-  if (productName) context.product = productName
+  const context = {}
+  if (typeof taken === 'string' && TAKEN.test(taken)) context.taken = taken
+  if (typeof productName === 'string' && productName.trim()) context.product = productName.trim()
 
-  const uploaded = await uploadToCloudinary(env, photo, file.filename || `${stem}.jpg`, {
+  const uploaded = await uploadToCloudinary(env, file, file.name || `${stem}.jpg`, {
     asset_folder: assetFolder,
-    context: contextString(context),
+    ...(Object.keys(context).length ? { context: contextString(context) } : {}),
     display_name: stem,
     overwrite: 'false',
     public_id: publicId,
   })
   return { publicId: uploaded.public_id, url: uploaded.secure_url, existing: Boolean(uploaded.existing) }
-}
-
-async function downloadPhoto(baseUrl, googleToken) {
-  const get = async suffix => {
-    const res = await fetch(baseUrl + suffix, { headers: { Authorization: `Bearer ${googleToken}` } })
-    if (!res.ok) throw new HttpError(502, `Google Photos download failed (${res.status})`)
-    return res.blob()
-  }
-  // =d keeps the camera metadata (date taken); very large originals are
-  // downsized so they fit Cloudinary's upload limit.
-  const original = await get('=d')
-  return original.size <= MAX_UPLOAD_BYTES ? original : get(FALLBACK_SIZE)
 }
 
 export function fileStem(filename) {
@@ -165,8 +168,9 @@ export async function cloudinarySignature(params, apiSecret) {
   return sha1Hex(toSign + apiSecret)
 }
 
-async function sha1Hex(text) {
-  const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text))
+async function sha1Hex(data) {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
+  const digest = await crypto.subtle.digest('SHA-1', bytes)
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('')
 }
 

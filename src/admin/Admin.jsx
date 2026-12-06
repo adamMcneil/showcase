@@ -1,19 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { sized } from '../lib/cloudinary'
 import { loadManifest } from '../lib/manifest'
-import {
-  SignInExpired,
-  createSession,
-  deleteSession,
-  getSession,
-  listPicked,
-  pickerLink,
-  seconds,
-  signIn,
-  signOut,
-} from './googlePhotos'
+import { SignInExpired, signIn, signOut } from './googleAuth'
 import Manage from './Manage'
-import { copyPhoto, publish } from './uploader'
+import { fitForUpload, isPhoto, readTaken } from './photoFile'
+import { publish, uploadPhoto } from './uploader'
 import '../App.css'
 import './Admin.css'
 
@@ -21,8 +12,7 @@ const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
 const CONFIGURED = Boolean(CLIENT_ID && import.meta.env.VITE_UPLOADER_URL)
 const SITE_URL = import.meta.env.BASE_URL
 const AUTH_KEY = 'showcase-admin-auth'
-const PENDING_KEY = 'showcase-admin-pending'
-const COPY_CONCURRENCY = 2
+const UPLOAD_CONCURRENCY = 2
 
 function load(key) {
   try {
@@ -52,10 +42,6 @@ export function slugify(name) {
     .replace(/^-+|-+$/g, '')
 }
 
-function isPhoto(item) {
-  return item.type === 'PHOTO' || (item.mediaFile?.mimeType ?? '').startsWith('image/')
-}
-
 function plural(n, word) {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
@@ -65,34 +51,19 @@ function modeFromHash() {
   return window.location.hash === '#manage' ? 'manage' : 'add'
 }
 
-// A Google Photos picking session saved before a reload, unless it has expired
-// (its link would open a Google Photos page that never shows any photos).
-function savedSession() {
-  const s = load(PENDING_KEY)?.session
-  if (!s) return null
-  return s.expireTime && Date.parse(s.expireTime) - Date.now() < 2 * 60_000 ? null : s
-}
-
-// How many times in a row checking the picking session may fail (a dropped
-// connection, a Google hiccup) before the page stops and offers to start over.
-const MAX_POLL_FAILURES = 4
+let nextId = 0
 
 export default function Admin() {
   const [mode, setMode] = useState(modeFromHash)
   const [auth, setAuth] = useState(storedAuth)
   const [error, setError] = useState(null)
   const [projects, setProjects] = useState(null)
-  const [target, setTarget] = useState(() => load(PENDING_KEY)?.target ?? null)
-  const [session, setSession] = useState(savedSession)
-  const [photos, setPhotos] = useState(null) // [{ item, status, url, error }]
+  const [target, setTarget] = useState(null)
+  const [photos, setPhotos] = useState(null) // [{ id, file, preview, status, url, error }]
   const [skipped, setSkipped] = useState(0)
   const [publishing, setPublishing] = useState(null) // null | 'working' | 'done'
-  // Picking stopped on an error and needs a fresh session. Kept apart from
-  // `error`, which switching tabs clears, so the page never shows "Waiting for
-  // your picks…" while nothing is checking for them.
-  const [pickStalled, setPickStalled] = useState(false)
 
-  const step = !auth ? 'signin' : !target ? 'choose' : !photos ? 'pick' : publishing === 'done' ? 'done' : 'copy'
+  const step = !auth ? 'signin' : !target ? 'choose' : !photos ? 'pick' : publishing === 'done' ? 'done' : 'upload'
 
   function fail(e) {
     if (e instanceof SignInExpired) {
@@ -118,80 +89,13 @@ export default function Admin() {
       .catch(() => setError('Could not load the project list'))
   }, [auth, projects])
 
+  // Local previews hold the photo in memory until they're let go.
   useEffect(() => {
-    if (!auth || !target || session || photos || pickStalled) return
-    let cancelled = false
-    createSession(auth.token)
-      .then(s => {
-        if (cancelled) return deleteSession(auth.token, s.id)
-        const next = { id: s.id, pickerUri: s.pickerUri, expireTime: s.expireTime }
-        save(PENDING_KEY, { target, session: next })
-        setSession(next)
-      })
-      .catch(e => {
-        if (cancelled) return
-        setPickStalled(true)
-        fail(e)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [auth, target, session, photos, pickStalled])
-
-  useEffect(() => {
-    if (!auth || !target || !session || photos || pickStalled) return
-    let stopped = false
-    let busy = false
-    let failures = 0
-    let timer
-
-    function giveUp(e) {
-      stopped = true
-      clearTimeout(timer)
-      setPickStalled(true)
-      fail(e)
-    }
-
-    async function poll() {
-      if (busy || stopped) return
-      busy = true
-      clearTimeout(timer)
-      try {
-        const s = await getSession(auth.token, session.id)
-        if (stopped) return
-        failures = 0
-        if (s.mediaItemsSet) {
-          const items = await listPicked(auth.token, session.id)
-          if (!stopped) startCopy(auth.token, target, session, items)
-          return
-        }
-        if (s.expireTime && Date.parse(s.expireTime) <= Date.now()) {
-          giveUp(new Error('The Google Photos session expired before any photos were picked.'))
-          return
-        }
-        timer = setTimeout(poll, seconds(s.pollingConfig?.pollInterval, 3) * 1000)
-      } catch (e) {
-        if (stopped) return
-        failures++
-        if (e instanceof SignInExpired || failures >= MAX_POLL_FAILURES) giveUp(e)
-        else timer = setTimeout(poll, 2 ** failures * 1000)
-      } finally {
-        busy = false
-      }
-    }
-
-    function onVisible() {
-      if (document.visibilityState === 'visible') poll()
-    }
-
-    poll()
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [auth, target, session, photos, pickStalled])
+    if (!photos) return
+    return () => photos.forEach(p => URL.revokeObjectURL(p.preview))
+    // Only when a new set of photos is chosen, not on every status change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photos?.[0]?.id])
 
   async function handleSignIn() {
     setError(null)
@@ -205,22 +109,15 @@ export default function Admin() {
   }
 
   function handleSignOut() {
-    if (session) deleteSession(auth.token, session.id)
     signOut(auth.token)
     save(AUTH_KEY, null)
-    save(PENDING_KEY, null)
     setAuth(null)
     reset()
   }
 
   function reset() {
     setTarget(null)
-    setSession(null)
-    setPhotos(null)
-    setSkipped(0)
-    setPublishing(null)
-    setPickStalled(false)
-    setError(null)
+    pickAgain()
   }
 
   function chooseProject(next) {
@@ -228,32 +125,24 @@ export default function Admin() {
     setTarget(next)
   }
 
-  function cancelPicking() {
-    if (session) deleteSession(auth.token, session.id)
-    save(PENDING_KEY, null)
-    reset()
-  }
-
   function pickAgain() {
-    if (session) deleteSession(auth.token, session.id)
-    save(PENDING_KEY, null)
-    setSession(null)
     setPhotos(null)
     setSkipped(0)
-    setPickStalled(false)
+    setPublishing(null)
     setError(null)
   }
 
-  async function startCopy(token, tgt, sess, items) {
-    const picked = items.filter(isPhoto)
-    setSkipped(items.length - picked.length)
-    setPhotos(picked.map(item => ({ item, status: 'waiting' })))
-    if (picked.length === 0) return
-    const failed = await copyAll(token, tgt, picked, picked.map((_, i) => i))
-    if (failed === 0) await finish(token, sess)
+  async function startUpload(files) {
+    const picked = files.filter(isPhoto)
+    setSkipped(files.length - picked.length)
+    const next = picked.map(file => ({ id: ++nextId, file, preview: URL.createObjectURL(file), status: 'waiting' }))
+    setPhotos(next)
+    if (next.length === 0) return
+    const failed = await uploadAll(next, next.map((_, i) => i))
+    if (failed === 0) await finish()
   }
 
-  async function copyAll(token, tgt, items, indexes) {
+  async function uploadAll(list, indexes) {
     const queue = [...indexes]
     let failed = 0
     const update = (i, patch) => setPhotos(prev => prev.map((p, j) => (j === i ? { ...p, ...patch } : p)))
@@ -261,12 +150,15 @@ export default function Admin() {
     async function lane() {
       while (queue.length) {
         const i = queue.shift()
-        update(i, { status: 'copying', error: null })
+        update(i, { status: 'uploading', error: null })
         try {
-          const r = await copyPhoto(token, {
-            assetFolder: tgt.assetFolder,
-            productName: tgt.isNew ? tgt.name : undefined,
-            item: items[i],
+          const original = list[i].file
+          const taken = await readTaken(original)
+          const r = await uploadPhoto(auth.token, {
+            assetFolder: target.assetFolder,
+            productName: target.isNew ? target.name : undefined,
+            file: await fitForUpload(original),
+            taken,
           })
           update(i, { status: 'done', url: r.url })
         } catch (e) {
@@ -280,17 +172,15 @@ export default function Admin() {
       }
     }
 
-    await Promise.all(Array.from({ length: COPY_CONCURRENCY }, lane))
+    await Promise.all(Array.from({ length: UPLOAD_CONCURRENCY }, lane))
     return failed
   }
 
-  async function finish(token, sess) {
+  async function finish() {
     setError(null)
     setPublishing('working')
-    deleteSession(token, sess.id)
-    save(PENDING_KEY, null)
     try {
-      await publish(token)
+      await publish(auth.token)
       setPublishing('done')
     } catch (e) {
       setPublishing(null)
@@ -301,8 +191,8 @@ export default function Admin() {
   async function retryFailed() {
     setError(null)
     const indexes = photos.flatMap((p, i) => (p.status === 'failed' ? [i] : []))
-    const failed = await copyAll(auth.token, target, photos.map(p => p.item), indexes)
-    if (failed === 0) await finish(auth.token, session)
+    const failed = await uploadAll(photos, indexes)
+    if (failed === 0) await finish()
   }
 
   return (
@@ -344,7 +234,7 @@ export default function Admin() {
       ) : step === 'signin' ? (
         <section className="panel">
           <h2>Sign in</h2>
-          <p>Sign in with the Google account that holds your photos.</p>
+          <p>Sign in with the Google account that's allowed to change the site.</p>
           <button className="primary" onClick={handleSignIn}>
             Sign in with Google
           </button>
@@ -354,24 +244,24 @@ export default function Admin() {
       ) : step === 'choose' ? (
         <ProjectChooser projects={projects} onChoose={chooseProject} />
       ) : step === 'pick' ? (
-        <PickStep target={target} session={session} stalled={pickStalled} onCancel={cancelPicking} onRestart={pickAgain} />
-      ) : step === 'copy' ? (
-        <CopyStep
+        <PickStep target={target} onPick={startUpload} onCancel={reset} />
+      ) : step === 'upload' ? (
+        <UploadStep
           target={target}
           photos={photos}
           skipped={skipped}
           publishing={publishing}
           onRetry={retryFailed}
-          onPublish={() => finish(auth.token, session)}
+          onPublish={finish}
           onPickAgain={pickAgain}
-          onCancel={cancelPicking}
+          onCancel={reset}
         />
       ) : (
         <section className="panel">
           <h2>Done</h2>
           <p>
             Added {plural(photos.filter(p => p.status === 'done').length, 'photo')} to <strong>{target.name}</strong>
-            {skipped > 0 && ` (skipped ${plural(skipped, 'video')})`}. They're on the site now.
+            {skipped > 0 && ` (skipped ${plural(skipped, 'file')} that weren't photos)`}. They're on the site now.
           </p>
           <PhotoGrid photos={photos} />
           <div className="actions">
@@ -456,40 +346,48 @@ function ProjectChooser({ projects, onChoose }) {
   )
 }
 
-function PickStep({ target, session, stalled, onCancel, onRestart }) {
+function PickStep({ target, onPick, onCancel }) {
+  const input = useRef(null)
+  const [dragging, setDragging] = useState(false)
+
+  function pick(fileList) {
+    const files = [...(fileList ?? [])]
+    if (files.length) onPick(files)
+  }
+
   return (
-    <section className="panel">
+    <section
+      className={`panel drop-zone${dragging ? ' dragging' : ''}`}
+      onDragOver={e => {
+        e.preventDefault()
+        setDragging(true)
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={e => {
+        e.preventDefault()
+        setDragging(false)
+        pick(e.dataTransfer.files)
+      }}
+    >
       <h2>
         Add photos to {target.name}
         {target.isNew && <span className="badge">new</span>}
       </h2>
-      {!session ? (
-        stalled ? (
-          <button className="primary" onClick={onRestart}>
-            Try again
-          </button>
-        ) : (
-          <p className="muted">Connecting to Google Photos…</p>
-        )
-      ) : stalled ? (
-        <>
-          <p>This page lost track of your Google Photos picks. Start again and pick the photos once more.</p>
-          <button className="primary" onClick={onRestart}>
-            Start picking again
-          </button>
-        </>
-      ) : (
-        <>
-          <ol className="steps">
-            <li>Open Google Photos and tick the photos for this project.</li>
-            <li>Tap Done, then come back to this page.</li>
-          </ol>
-          <a className="primary" href={pickerLink(session.pickerUri)} target="_blank" rel="noopener noreferrer">
-            Open Google Photos
-          </a>
-          <p className="muted waiting">Waiting for your picks…</p>
-        </>
-      )}
+      <p className="muted">Choose photos from this device{window.matchMedia?.('(pointer: fine)').matches ? ', or drop them here' : ''}.</p>
+      <input
+        ref={input}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={e => {
+          pick(e.target.files)
+          e.target.value = ''
+        }}
+      />
+      <button className="primary" onClick={() => input.current.click()}>
+        Choose photos
+      </button>
       <button className="link-button" onClick={onCancel}>
         Choose a different project
       </button>
@@ -497,19 +395,19 @@ function PickStep({ target, session, stalled, onCancel, onRestart }) {
   )
 }
 
-function CopyStep({ target, photos, skipped, publishing, onRetry, onPublish, onPickAgain, onCancel }) {
+function UploadStep({ target, photos, skipped, publishing, onRetry, onPublish, onPickAgain, onCancel }) {
   const done = photos.filter(p => p.status === 'done').length
   const failed = photos.filter(p => p.status === 'failed').length
-  const busy = photos.some(p => p.status === 'waiting' || p.status === 'copying')
+  const busy = photos.some(p => p.status === 'waiting' || p.status === 'uploading')
 
   if (photos.length === 0) {
     return (
       <section className="panel">
-        <h2>No photos picked</h2>
-        <p>{skipped > 0 ? `Only videos were picked (${skipped}). The site shows photos only.` : 'Nothing was picked.'}</p>
+        <h2>No photos chosen</h2>
+        <p>{skipped > 0 ? `None of the ${plural(skipped, 'file')} chosen were photos.` : 'Nothing was chosen.'}</p>
         <div className="actions">
           <button className="primary" onClick={onPickAgain}>
-            Pick again
+            Choose again
           </button>
           <button className="secondary" onClick={onCancel}>
             Choose a different project
@@ -525,7 +423,7 @@ function CopyStep({ target, photos, skipped, publishing, onRetry, onPublish, onP
       <p className="muted">
         {publishing === 'working'
           ? 'Starting the site update…'
-          : `Copied ${done} of ${photos.length}${failed ? `, ${failed} failed` : ''}${skipped ? ` (skipped ${plural(skipped, 'video')})` : ''}.`}
+          : `Uploaded ${done} of ${photos.length}${failed ? `, ${failed} failed` : ''}${skipped ? ` (skipped ${plural(skipped, 'file')} that weren't photos)` : ''}.`}
       </p>
       <progress max={photos.length} value={done} />
       {!busy && failed > 0 && <p className="admin-error">{photos.find(p => p.status === 'failed').error}</p>}
@@ -539,7 +437,7 @@ function CopyStep({ target, photos, skipped, publishing, onRetry, onPublish, onP
           )}
           {done > 0 && (
             <button className={failed > 0 ? 'secondary' : 'primary'} onClick={onPublish}>
-              {failed > 0 ? `Publish the ${done} copied` : 'Update the site'}
+              {failed > 0 ? `Publish the ${done} uploaded` : 'Update the site'}
             </button>
           )}
         </div>
@@ -552,8 +450,15 @@ function PhotoGrid({ photos }) {
   return (
     <ul className="photo-grid">
       {photos.map(p => (
-        <li key={p.item.id} className={`photo photo-${p.status}`} title={p.error ?? p.item.mediaFile?.filename}>
-          {p.url ? <img src={sized(p.url, 240)} alt="" /> : <span>{p.status === 'failed' ? '!' : ''}</span>}
+        <li key={p.id} className={`photo photo-${p.status}`} title={p.error ?? p.file.name}>
+          {p.url ? (
+            <img src={sized(p.url, 240)} alt="" />
+          ) : p.status === 'failed' ? (
+            <span>!</span>
+          ) : (
+            // Hidden if this browser can't show the format (HEIC in most).
+            <img src={p.preview} alt="" onError={e => (e.currentTarget.style.visibility = 'hidden')} />
+          )}
         </li>
       ))}
     </ul>
