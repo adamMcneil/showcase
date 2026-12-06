@@ -1,5 +1,20 @@
 [
   {
+    "dir": "Router Sled",
+    "assetFolder": "images/router-sled",
+    "added": "2026-12-06T01:33:09.309Z",
+    "thumb": "https://res.cloudinary.com/drxedphcj/image/upload/f_auto,q_auto,w_600/PXL_20261206_013309309_56586fff",
+    "first": "https://res.cloudinary.com/drxedphcj/image/upload/f_auto,q_auto/PXL_20261206_013309309_56586fff",
+    "files": [
+      "https://res.cloudinary.com/drxedphcj/image/upload/f_auto,q_auto/PXL_20261206_013309309_56586fff",
+      "https://res.cloudinary.com/drxedphcj/image/upload/f_auto,q_auto/PXL_20261206_013335299_5a7b315b"
+    ],
+    "dates": [
+      "2026-12-06T01:33:09.309Z",
+      "2026-12-06T01:33:35.299Z"
+    ]
+  },
+  {
     "dir": "Toy Skidsteer",
     "assetFolder": "images/toy-skidsteer",
     "added": "2026-12-05T20:18:06.406Z",
