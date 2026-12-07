@@ -1,13 +1,13 @@
-# Adding photos from Google Photos
+# Adding photos
 
 Open **https://adammcneil.github.io/showcase/admin.html** (on your phone is fine; add it to your home screen):
 
 1. Sign in with Google.
 2. Pick a project, or type a new project's name.
-3. Tap **Open Google Photos**, tick the photos, tap **Done**, and come back to the browser tab.
-4. The page copies the photos into Cloudinary and updates the site. They show up straight away.
+3. Tap **Choose photos** and pick them from your phone or computer (on a computer you can also drag them onto the page).
+4. The page uploads the photos to Cloudinary and updates the site. They show up straight away.
 
-Picking the same photo twice for the same project doesn't make a duplicate. Videos are skipped.
+Adding the same photo twice to the same project doesn't make a duplicate. Videos and other files are skipped. Photos over 10 MB (Cloudinary's free-plan limit) are scaled down to fit before they're uploaded.
 
 ## Hiding and removing
 
@@ -21,17 +21,17 @@ Each change shows up on the site straight away.
 
 Hiding keeps the photos in Cloudinary. The Worker tags them (`hidden` on a photo, `hidden-project` on every photo of a hidden project), and the site's manifest leaves tagged photos out. A project stays hidden while any of its photos has `hidden-project`, so photos you add to a hidden project stay hidden too. You can hide or show photos in the Cloudinary Media Library by adding or removing those tags.
 
-Deleting removes the photos from Cloudinary, and can't be undone. Photos added from Google Photos are still in Google Photos.
+Deleting removes the photos from Cloudinary, and can't be undone. The originals on your device aren't touched.
 
 ## How it works
 
 ```
-admin.html (GitHub Pages)  ──sign in──▶ Google
-        │  creates a Picker session, polls it, lists the picked photos
+admin.html (GitHub Pages)  ──sign in──▶ Google (only to prove it's you)
+        │  sends each photo you choose, with its camera date
         ▼
 Uploader Worker (Cloudflare, worker/)
-        │  checks the Google token is yours, downloads each photo from Google,
-        │  uploads it to Cloudinary <root>/<project>, then rebuilds the manifest
+        │  checks the Google token is yours, uploads the photo to
+        │  Cloudinary <root>/<project>, then rebuilds the manifest
         ▼
 KV "showcase-manifest" ◀── GET /manifest ── the site (index.html)
 
@@ -43,10 +43,10 @@ The site reads its list of projects and photos (the manifest) live from the Work
 
 A photo uploaded straight to Cloudinary (not through the admin page) shows up after the next change made on the admin page.
 
-- Google only lets apps read photos you pick, and its download links last an hour and need your Google token, so each photo is copied to Cloudinary when you pick it. Google Photos stays the original.
-- The Worker exists because browsers can't download from Google's photo links. It never stores your Google token. It accepts requests only from your Google account (`OWNER_EMAIL`).
+- Google sign-in is only used to prove it's you: the page asks Google for your email address and nothing else (no access to Google Photos or Drive).
+- The Worker signs the Cloudinary uploads, so the Cloudinary secret never reaches the browser. It never stores your Google token. It accepts requests only from your Google account (`OWNER_EMAIL`).
 - Projects are the Cloudinary folders one level under the root. New projects store their display name on the photos (Cloudinary context `product`), so `folders.json` is only needed to rename a project.
-- Photos added here are dated by Google Photos; photos uploaded straight to Cloudinary use their camera (EXIF) date.
+- Photos are dated by their camera (EXIF) date. The admin page reads it from JPEGs before uploading; for other formats (such as HEIC), and photos uploaded straight to Cloudinary, the Worker looks it up in Cloudinary when it rebuilds the manifest.
 - Cloudinary's free plan allows 500 Admin API calls an hour. Visitors cost none, since the Worker serves the manifest from KV. Rebuilding it reuses the dates already worked out and only looks up the camera date of photos it hasn't seen, so a rebuild costs one or two calls. The **Hide or remove** tab costs one or two calls to open and two or three per change.
 - The deploy workflow finds or creates the KV namespace `showcase-manifest` with the Cloudflare token. If that fails, the Worker still works without it, rebuilding the manifest about once a minute while the site is being viewed.
 - The "Update Image Manifest" workflow runs one at a time and checks out the latest `main`, so several quick changes queue up instead of failing to push. A queued run reads Cloudinary when it starts, so the last one includes every change.
@@ -57,14 +57,12 @@ Still done in Cloudinary or `folders.json`: choosing the cover (name it `first`)
 
 ### 1. Google sign-in client
 
-In the [Google Cloud console](https://console.cloud.google.com/), signed in with the Google account that holds your photos:
+In the [Google Cloud console](https://console.cloud.google.com/), signed in with the Google account that's allowed to change the site:
 
 1. Create a project (any name, e.g. `showcase`).
-2. **APIs & Services → Library**: enable **Photos Picker API**.
-3. **Google Auth Platform → Branding**: app name `Showcase`, your email as support and developer contact.
-4. **Audience**: user type **External**, leave it in **Testing**, and add your Google account under **Test users**.
-5. **Data Access → Add or remove scopes**: add `.../auth/photospicker.mediaitems.readonly`.
-6. **Clients → Create client**: type **Web application**, authorized JavaScript origin `https://adammcneil.github.io` (add `http://localhost:5173` too if you want to run the page locally). Copy the **Client ID**.
+2. **Google Auth Platform → Branding**: app name `Showcase`, your email as support and developer contact.
+3. **Audience**: user type **External**, leave it in **Testing**, and add your Google account under **Test users**.
+4. **Clients → Create client**: type **Web application**, authorized JavaScript origin `https://adammcneil.github.io` (add `http://localhost:5173` too if you want to run the page locally). Copy the **Client ID**.
 
 Google shows an "app isn't verified" warning when you sign in. That's expected for a personal app in Testing; continue past it.
 
