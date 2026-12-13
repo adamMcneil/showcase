@@ -1,5 +1,18 @@
 [
   {
+    "dir": "Brayden Christmas",
+    "assetFolder": "images/brayden-christmas",
+    "added": "2026-12-13T08:21:59",
+    "thumb": "https://res.cloudinary.com/drxedphcj/image/upload/f_auto,q_auto,w_600/1289_95db0eed",
+    "first": "https://res.cloudinary.com/drxedphcj/image/upload/f_auto,q_auto/1289_95db0eed",
+    "files": [
+      "https://res.cloudinary.com/drxedphcj/image/upload/f_auto,q_auto/1289_95db0eed"
+    ],
+    "dates": [
+      "2026-12-13T08:21:59"
+    ]
+  },
+  {
     "dir": "Callahans First Christmas",
     "assetFolder": "images/callahans-first-christmas",
     "added": "2026-12-12T09:11:47",
